@@ -2,191 +2,248 @@
     "apps": [
         {
             "name": "4chan",
-            "url": "https://www.4chan.org"
+            "url": "https://www.4chan.org",
+            "category": "Redes Sociais"
         },
         {
             "name": "9GAG",
-            "url": "https://9gag.com"
+            "url": "https://9gag.com",
+            "category": "Redes Sociais"
         },
         {
             "name": "Ademicon",
-            "url": "https://ademicon.com.br"
+            "url": "https://ademicon.com.br",
+            "category": "Compras & Serviços"
         },
         {
             "name": "Amazon",
-            "url": "https://www.amazon.com"
+            "url": "https://www.amazon.com",
+            "category": "Compras & Serviços"
         },
         {
             "name": "Anilist",
-            "url": "https://anilist.co"
+            "url": "https://anilist.co",
+            "category": "Anime & Mangá"
         },
         {
             "name": "AnimeFire",
-            "url": "https://animefire.plus"
+            "url": "https://animefire.plus",
+            "category": "Anime & Mangá"
         },
         {
             "name": "Cerberus — P2P Screen Sharing",
-            "url": "https://qcerberus.vercel.app"
+            "url": "https://qcerberus.vercel.app",
+            "category": "Comunicação"
         },
         {
             "name": "ChatGPT",
-            "url": "https://chatgpt.com"
+            "url": "https://chatgpt.com",
+            "category": "IA"
         },
         {
             "name": "Cartilha de Ensino Oficial da Campinas Fighters",
-            "url": "https://campinasfighterscartilha.vercel.app"
+            "url": "https://campinasfighterscartilha.vercel.app",
+            "category": "Projetos Próprios"
         },
         {
             "name": "Codex",
-            "url": "https://chatgpt.com/codex"
+            "url": "https://chatgpt.com/codex",
+            "category": "IA"
         },
         {
             "name": "Crunchyroll",
-            "url": "https://www.crunchyroll.com"
+            "url": "https://www.crunchyroll.com",
+            "category": "Streaming & Música"
         },
         {
             "name": "DattebayoBR",
-            "url": "https://www.dattebayo-br.com"
+            "url": "https://www.dattebayo-br.com",
+            "category": "Anime & Mangá"
         },
         {
             "name": "DeepSeek",
-            "url": "https://chat.deepseek.com"
+            "url": "https://chat.deepseek.com",
+            "category": "IA"
         },
         {
             "name": "DevScout",
-            "url": "https://devscout.com.br"
+            "url": "https://devscout.com.br",
+            "category": "Desenvolvimento"
         },
         {
             "name": "Discord",
-            "url": "https://discord.com"
+            "url": "https://discord.com",
+            "category": "Comunicação"
         },
         {
             "name": "Disney+",
-            "url": "https://www.disneyplus.com"
+            "url": "https://www.disneyplus.com",
+            "category": "Streaming & Música"
         },
         {
             "name": "Facebook",
-            "url": "https://facebook.com"
+            "url": "https://facebook.com",
+            "category": "Redes Sociais"
         },
         {
             "name": "Gemini",
-            "url": "https://gemini.google.com"
+            "url": "https://gemini.google.com",
+            "category": "IA"
         },
         {
             "name": "GeoGuessr",
-            "url": "https://www.geoguessr.com"
+            "url": "https://www.geoguessr.com",
+            "category": "Jogos"
         },
         {
             "name": "GitHub",
-            "url": "https://github.com"
+            "url": "https://github.com",
+            "category": "Desenvolvimento"
         },
         {
             "name": "Gmail",
-            "url": "https://mail.google.com"
+            "url": "https://mail.google.com",
+            "category": "Comunicação"
         },
         {
             "name": "HBO Max",
-            "url": "https://play.max.com"
+            "url": "https://play.max.com",
+            "category": "Streaming & Música"
         },
         {
             "name": "iLovePDF",
-            "url": "https://www.ilovepdf.com"
+            "url": "https://www.ilovepdf.com",
+            "category": "Produtividade & Ferramentas"
         },
         {
             "name": "Instagram",
-            "url": "https://instagram.com"
+            "url": "https://instagram.com",
+            "category": "Redes Sociais"
         },
         {
             "name": "Kimi",
-            "url": "https://www.kimi.com/chat/"
+            "url": "https://www.kimi.com/chat/",
+            "category": "IA"
         },
         {
             "name": "Krea AI",
-            "url": "https://www.krea.ai"
+            "url": "https://www.krea.ai",
+            "category": "IA"
         },
         {
             "name": "Manga Livre",
-            "url": "https://mangalivre.net"
+            "url": "https://mangalivre.net",
+            "category": "Anime & Mangá"
         },
         {
             "name": "Manga Livre Blog",
-            "url": "https://blog.mangalivre.net"
+            "url": "https://blog.mangalivre.net",
+            "category": "Anime & Mangá"
         },
         {
             "name": "Mercado Livre",
-            "url": "https://www.mercadolivre.com.br"
+            "url": "https://www.mercadolivre.com.br",
+            "category": "Compras & Serviços"
         },
         {
             "name": "Netflix",
-            "url": "https://www.netflix.com"
+            "url": "https://www.netflix.com",
+            "category": "Streaming & Música"
         },
         {
             "name": "Notion",
-            "url": "https://www.notion.so"
+            "url": "https://www.notion.so",
+            "category": "Produtividade & Ferramentas"
         },
         {
             "name": "Onigiri Hardcore",
-            "url": "https://onigiri-hardcore.com.br"
+            "url": "https://onigiri-hardcore.com.br",
+            "category": "Jogos"
         },
         {
             "name": "Photomosh",
-            "url": "https://photomosh.com"
+            "url": "https://photomosh.com",
+            "category": "Produtividade & Ferramentas"
+        },
+        {
+            "name": "PokéBonk",
+            "url": "https://pokebonk.com",
+            "category": "Jogos"
+        },
+        {
+            "name": "PokeGBA",
+            "url": "https://pokegba.com",
+            "category": "Jogos"
         },
         {
             "name": "Proton Mail",
-            "url": "https://mail.proton.me"
+            "url": "https://mail.proton.me",
+            "category": "Comunicação"
         },
         {
             "name": "Radio Garden",
-            "url": "https://radio.garden"
+            "url": "https://radio.garden",
+            "category": "Streaming & Música"
         },
         {
             "name": "Reddit",
-            "url": "https://reddit.com"
+            "url": "https://reddit.com",
+            "category": "Redes Sociais"
         },
         {
             "name": "Rocketseat",
-            "url": "https://www.rocketseat.com.br"
+            "url": "https://www.rocketseat.com.br",
+            "category": "Desenvolvimento"
         },
         {
             "name": "Shopee",
-            "url": "https://shopee.com.br"
+            "url": "https://shopee.com.br",
+            "category": "Compras & Serviços"
         },
         {
             "name": "Slack",
-            "url": "https://slack.com"
+            "url": "https://slack.com",
+            "category": "Comunicação"
         },
         {
             "name": "Spotify",
-            "url": "https://open.spotify.com"
+            "url": "https://open.spotify.com",
+            "category": "Streaming & Música"
         },
         {
             "name": "Tati Murano",
-            "url": "https://tatimurano.vercel.app"
+            "url": "https://tatimurano.vercel.app",
+            "category": "Projetos Próprios"
         },
         {
             "name": "Telegram",
-            "url": "https://web.telegram.org"
+            "url": "https://web.telegram.org",
+            "category": "Comunicação"
         },
         {
             "name": "X",
-            "url": "https://x.com"
+            "url": "https://x.com",
+            "category": "Redes Sociais"
         },
         {
             "name": "Web Essentials",
-            "url": "https://yagasaki7k.github.io/web-essentials"
+            "url": "https://yagasaki7k.github.io/web-essentials",
+            "category": "Projetos Próprios"
         },
         {
             "name": "WhatsApp Web",
-            "url": "https://web.whatsapp.com"
+            "url": "https://web.whatsapp.com",
+            "category": "Comunicação"
         },
         {
             "name": "YouTube",
-            "url": "https://youtube.com"
+            "url": "https://youtube.com",
+            "category": "Streaming & Música"
         },
         {
             "name": "z.ai",
-            "url": "https://chat.z.ai/"
+            "url": "https://chat.z.ai/",
+            "category": "IA"
         }
     ]
 }
