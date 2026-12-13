@@ -29,16 +29,16 @@ from urllib.parse import quote
 # apps.json but not listed here are appended afterwards, in order of first
 # appearance, under their own name.
 CATEGORY_HEADINGS = OrderedDict([
-    ("IA", "🤖 IA"),
-    ("Comunicação", "💬 Comunicação"),
-    ("Redes Sociais", "📱 Redes Sociais"),
-    ("Streaming & Música", "🎬 Streaming & Música"),
-    ("Anime & Mangá", "📚 Anime & Mangá"),
-    ("Jogos", "🎮 Jogos"),
-    ("Compras & Serviços", "🛒 Compras & Serviços"),
-    ("Produtividade & Ferramentas", "🧰 Produtividade & Ferramentas"),
-    ("Desenvolvimento", "💻 Desenvolvimento"),
-    ("Projetos Próprios", "🌟 Projetos Próprios"),
+    ("IA", "IA"),
+    ("Comunicação", "Comunicação"),
+    ("Redes Sociais", "Redes Sociais"),
+    ("Streaming & Música", "Streaming & Música"),
+    ("Anime & Mangá", "Anime & Mangá"),
+    ("Jogos", "Jogos"),
+    ("Compras & Serviços", "Compras & Serviços"),
+    ("Produtividade & Ferramentas", "Produtividade & Ferramentas"),
+    ("Desenvolvimento", "Desenvolvimento"),
+    ("Projetos Próprios", "Projetos Próprios"),
 ])
 
 # (platform label, file extension) in display order.
@@ -60,11 +60,10 @@ def slugify(name):
 
 
 def github_anchor(heading_text):
-    """GitHub heading anchor: lowercase, drop emoji/punctuation (keeping
-    spaces and hyphens), then turn every space into a hyphen. Note this
-    intentionally keeps artifacts like the leading hyphen left by a
-    leading emoji ("🤖 IA" -> "#-ia") and the double hyphen left by "&"
-    ("Streaming & Música" -> "#-streaming--música"), matching GitHub."""
+    """GitHub heading anchor: lowercase, drop punctuation (keeping spaces
+    and hyphens), then turn every space into a hyphen. Note this
+    intentionally keeps the double hyphen left by "&"
+    ("Streaming & Música" -> "#streaming--música"), matching GitHub."""
     text = heading_text.lower().strip()
     text = re.sub(r"[^\w\s-]", "", text, flags=re.UNICODE)
     return text.replace(" ", "-")
@@ -107,7 +106,7 @@ def build_notes(apps, assets_dir, version, repo, pake_version):
     base_url = "https://github.com/{}/releases/download/{}".format(repo, tag)
 
     lines = []
-    lines.append("## 📦 PakeHub v{}".format(version))
+    lines.append("## PakeHub v{}".format(version))
     lines.append("")
     lines.append(
         "Aplicativos gerados com [Pake](https://github.com/tw93/Pake) "

@@ -91,6 +91,11 @@
             "category": "IA"
         },
         {
+            "name": "CraftIdle",
+            "url": "https://craftidle.io",
+            "category": "Jogos"
+        },
+        {
             "name": "GeoGuessr",
             "url": "https://www.geoguessr.com",
             "category": "Jogos"
