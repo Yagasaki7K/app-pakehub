@@ -31,6 +31,7 @@ jobs:
       contents: read
     outputs:
       apps: ${{ steps.validate.outputs.apps }}
+      android_apps: ${{ steps.validate.outputs.android_apps }}
       app_count: ${{ steps.validate.outputs.app_count }}
     steps:
       - name: Checkout repository
@@ -61,7 +62,30 @@ jobs:
               print("❌ apps.json must contain a non-empty .apps array")
               sys.exit(1)
 
+          def slugify(name):
+              try:
+                  import unicodedata
+                  name = unicodedata.normalize('NFKD', name).encode('ascii', 'ignore').decode('ascii')
+              except:
+                  pass
+              slug = re.sub(r'-+', '-', re.sub(r'[^a-z0-9]', '-', name.lower())).strip('-')
+              return slug if slug else 'app'
+
+          def package_segment(slug):
+              # Mirrors scripts/prepare-android.mjs: [a-z0-9_] only, and a
+              # leading digit gets an app_ prefix (Java identifiers can't
+              # start with a digit, e.g. 4chan, 9gag).
+              cleaned = re.sub(r'[^a-z0-9_]', '', slug.lower())
+              if not cleaned:
+                  return ''
+              return 'app_' + cleaned if cleaned[0].isdigit() else cleaned
+
+          package_pattern = re.compile(r'^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$')
           seen_urls = set()
+          slugs = []
+          package_ids = {}
+          app_list = []
+          android_list = []
           for idx, app in enumerate(apps):
               if 'name' not in app or 'url' not in app:
                   print(f"❌ App at index {idx} missing 'name' or 'url'")
@@ -73,8 +97,9 @@ jobs:
                   print(f"❌ App at index {idx} missing 'category'")
                   sys.exit(1)
               parsed = urlparse(app['url'])
-              if parsed.scheme not in ('http', 'https') or not parsed.netloc:
-                  print(f"❌ Invalid URL: {app['url']}")
+              # cleartext is disabled on Android, so only HTTPS is allowed.
+              if parsed.scheme != 'https' or not parsed.netloc:
+                  print(f"❌ URL must be HTTPS: {app['url']}")
                   sys.exit(1)
               normalized_url = app['url'].strip().rstrip('/').lower()
               if normalized_url in seen_urls:
@@ -82,30 +107,51 @@ jobs:
                   sys.exit(1)
               seen_urls.add(normalized_url)
 
-          def slugify(name):
-              try:
-                  import unicodedata
-                  name = unicodedata.normalize('NFKD', name).encode('ascii', 'ignore').decode('ascii')
-              except:
-                  pass
-              slug = re.sub(r'-+', '-', re.sub(r'[^a-z0-9]', '-', name.lower())).strip('-')
-              return slug if slug else 'app'
-
-          slugs = []
-          app_list = []
-          for app in apps:
               slug = slugify(app['name'])
               if slug in slugs:
                   print(f"❌ Duplicate slug '{slug}' for app '{app['name']}'")
                   sys.exit(1)
               slugs.append(slug)
-              app_list.append({'name': app['name'], 'url': app['url'], 'category': app['category'], 'slug': slug})
+
+              android_enabled = app.get('android', True)
+              if not isinstance(android_enabled, bool):
+                  print(f"❌ 'android' must be true or false for '{app['name']}'")
+                  sys.exit(1)
+
+              package_id = app.get('packageId') or f"app.pakehub.{package_segment(slug)}"
+              if not package_pattern.match(package_id):
+                  print(f"❌ Invalid packageId '{package_id}' for '{app['name']}'")
+                  sys.exit(1)
+              if package_id in package_ids:
+                  print(f"❌ Duplicate packageId '{package_id}' for '{app['name']}' and '{package_ids[package_id]}'")
+                  sys.exit(1)
+              package_ids[package_id] = app['name']
+
+              icon = app.get('icon') or ''
+              if icon:
+                  icon_parsed = urlparse(icon)
+                  if icon_parsed.scheme not in ('http', 'https') or not icon_parsed.netloc:
+                      print(f"❌ Invalid icon URL for '{app['name']}': {icon}")
+                      sys.exit(1)
+
+              entry = {
+                  'name': app['name'],
+                  'url': app['url'],
+                  'category': app['category'],
+                  'slug': slug,
+                  'packageId': package_id,
+                  'icon': icon,
+              }
+              app_list.append(entry)
+              if android_enabled:
+                  android_list.append(entry)
 
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write(f"apps={json.dumps(app_list)}\n")
+              f.write(f"android_apps={json.dumps(android_list)}\n")
               f.write(f"app_count={len(app_list)}\n")
 
-          print(f"✅ Validated {len(app_list)} apps")
+          print(f"✅ Validated {len(app_list)} apps ({len(android_list)} for Android)")
           EOF
 
   build:
@@ -127,9 +173,29 @@ jobs:
     secrets:
       token: ${{ secrets.GITHUB_TOKEN }}
 
+  build-android:
+    name: Build ${{ matrix.app.name }} (Android)
+    needs: validate
+    if: needs.validate.outputs.android_apps != '[]'
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        app: ${{ fromJson(needs.validate.outputs.android_apps) }}
+      fail-fast: false
+      max-parallel: ${{ inputs.max_parallel || vars.MAX_PARALLEL || 6 }}
+    uses: ./.github/workflows/build-android.yaml
+    with:
+      name: ${{ matrix.app.name }}
+      url: ${{ matrix.app.url }}
+      slug: ${{ matrix.app.slug }}
+      package-id: ${{ matrix.app.packageId }}
+      icon: ${{ matrix.app.icon }}
+    secrets: inherit
+
   release:
     name: Create Global Release
-    needs: [validate, build]
+    needs: [validate, build, build-android]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -152,7 +218,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-assets
-          find artifacts -type f \( -name "*.msi" -o -name "*.deb" -o -name "*.dmg" \) -exec cp {} release-assets/ \;
+          find artifacts -type f \( -name "*.msi" -o -name "*.deb" -o -name "*.dmg" -o -name "*.apk" \) -exec cp {} release-assets/ \;
           echo "📦 Assets prepared:"
           ls -la release-assets/
           if [ -z "$(ls -A release-assets/)" ]; then
@@ -203,7 +269,7 @@ jobs:
           # Collect files safely using nullglob
           shopt -s nullglob
           files=()
-          for f in release-assets/*.msi release-assets/*.deb release-assets/*.dmg; do
+          for f in release-assets/*.msi release-assets/*.deb release-assets/*.dmg release-assets/*.apk; do
             files+=("$f")
           done
 
@@ -262,7 +328,7 @@ jobs:
 
   status-report:
     name: Build status report
-    needs: [validate, build, release]
+    needs: [validate, build, build-android, release]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -278,12 +344,14 @@ jobs:
 
           VALIDATE_RESULT="${{ needs.validate.result }}"
           BUILD_RESULT="${{ needs.build.result }}"
+          ANDROID_RESULT="${{ needs.build-android.result }}"
           RELEASE_RESULT="${{ needs.release.result }}"
 
           echo "| Job | Status |" >> $GITHUB_STEP_SUMMARY
           echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
           echo "| Validate | $VALIDATE_RESULT |" >> $GITHUB_STEP_SUMMARY
           echo "| Build | $BUILD_RESULT |" >> $GITHUB_STEP_SUMMARY
+          echo "| Build Android | $ANDROID_RESULT |" >> $GITHUB_STEP_SUMMARY
           echo "| Release | $RELEASE_RESULT |" >> $GITHUB_STEP_SUMMARY
 
           if [ "$BUILD_RESULT" == "success" ] && [ "$RELEASE_RESULT" == "success" ]; then

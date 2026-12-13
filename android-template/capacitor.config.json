@@ -1,0 +1,9 @@
+{
+  "appId": "app.pakehub.template",
+  "appName": "PakeHub",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false
+  }
+}

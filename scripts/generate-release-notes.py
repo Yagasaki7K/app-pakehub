@@ -46,6 +46,7 @@ PLATFORMS = [
     ("Windows", "msi"),
     ("macOS", "dmg"),
     ("Ubuntu (deb)", "deb"),
+    ("Android", "apk"),
 ]
 
 
@@ -133,7 +134,7 @@ def build_notes(apps, assets_dir, version, repo, pake_version):
     lines.append("---")
     lines.append("")
     lines.append(
-        "- Windows: `*.msi` · macOS: `*.dmg` · Ubuntu: `*.deb` (`sudo apt install ./arquivo.deb`)"
+        "- Windows: `*.msi` · macOS: `*.dmg` · Ubuntu: `*.deb` (`sudo apt install ./arquivo.deb`) · Android: `*.apk`"
     )
     lines.append(
         "- Os instaladores não são assinados (sem certificado Microsoft/Apple); "

@@ -51,9 +51,16 @@ runs:
           fi
         done
 
+        # Android is optional per app: include it only when the artifact exists.
+        src="${{ github.workspace }}/artifacts/${SLUG}-android/${SLUG}.apk"
+        if [ -f "$src" ]; then
+          cp "$src" release-assets/
+          echo "release-assets/${SLUG}.apk" >> "$ASSETS_LIST"
+        fi
+
         # Generate SHA256 checksums
         cd release-assets
-        find . -maxdepth 1 -type f \( -name "*.msi" -o -name "*.deb" -o -name "*.dmg" \) -exec sha256sum {} + > SHA256SUMS
+        find . -maxdepth 1 -type f \( -name "*.msi" -o -name "*.deb" -o -name "*.dmg" -o -name "*.apk" \) -exec sha256sum {} + > SHA256SUMS
         if [ -s SHA256SUMS ]; then
           sha256sum --check SHA256SUMS
           echo "release-assets/SHA256SUMS" >> "$ASSETS_LIST"

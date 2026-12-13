@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">PakeHub</string>
+    <string name="title_activity_main">PakeHub</string>
+    <string name="package_name">app.pakehub.template</string>
+    <string name="custom_url_scheme">app.pakehub.template</string>
+</resources>

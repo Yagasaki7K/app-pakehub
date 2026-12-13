@@ -31,6 +31,7 @@ const platformByExtension = {
   '.deb': { platform: 'Linux', type: 'DEB', label: 'Linux (.deb)' },
   '.dmg': { platform: 'macOS', type: 'DMG', label: 'macOS (.dmg)' },
   '.app': { platform: 'macOS', type: 'APP', label: 'macOS (.app)' },
+  '.apk': { platform: 'Android', type: 'APK', label: 'Android (.apk)' },
 };
 
 function normalize(value) {

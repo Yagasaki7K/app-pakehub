@@ -1,0 +1,305 @@
+name: Build Android Application
+
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: Application name
+        required: true
+        type: string
+      url:
+        description: Application URL
+        required: true
+        type: string
+      slug:
+        description: Application slug
+        required: true
+        type: string
+      capacitor-version:
+        description: Capacitor version
+        required: false
+        type: string
+        default: 8.7.1
+      package-id:
+        description: Android package id (optional, derived from slug when empty)
+        required: false
+        type: string
+        default: ''
+      icon:
+        description: Icon URL (optional, discovered from the site when empty)
+        required: false
+        type: string
+        default: ''
+  workflow_call:
+    inputs:
+      name:
+        description: Application name
+        required: true
+        type: string
+      url:
+        description: Application URL
+        required: true
+        type: string
+      slug:
+        description: Application slug
+        required: true
+        type: string
+      capacitor-version:
+        description: Capacitor version
+        required: false
+        type: string
+        default: 8.7.1
+      package-id:
+        description: Android package id (optional, derived from slug when empty)
+        required: false
+        type: string
+        default: ''
+      icon:
+        description: Icon URL (optional, discovered from the site when empty)
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-android-${{ github.repository }}-${{ inputs.slug }}
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    name: ${{ inputs.name }} (android)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Cache Gradle
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android-template/android/**/*.gradle*', 'android-template/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Prepare Android project (scaffold)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/prepare-android.mjs scaffold \
+            --name "${{ inputs.name }}" \
+            --url "${{ inputs.url }}" \
+            --slug "${{ inputs.slug }}" \
+            --package-id "${{ inputs.package-id }}" \
+            --icon "${{ inputs.icon }}" \
+            --version-code "${{ github.run_number }}" \
+            --out "$RUNNER_TEMP/android-build"
+
+      - name: Install Capacitor dependencies
+        shell: bash
+        working-directory: ${{ runner.temp }}/android-build
+        run: |
+          set -euo pipefail
+          CAPACITOR_VERSION="${{ inputs.capacitor-version }}"
+
+          retry_build() {
+            local n=0
+            local max=5
+            local delay=5
+            local stderr_file=$(mktemp)
+            while [ $n -lt $max ]; do
+              if "$@" 2> >(tee "$stderr_file" >&2); then
+                rm -f "$stderr_file"
+                return 0
+              fi
+              local exit_code=$?
+              n=$((n+1))
+              echo "⚠️ Command failed (attempt $n/$max) with exit code $exit_code"
+              local error_msg=$(cat "$stderr_file" 2>/dev/null || echo "")
+              if echo "$error_msg" | grep -qiE "timeout|connection reset|network|TLS|502|503|504|EOF|transport closed|rate limit"; then
+                echo "🔄 Transient error detected, retrying in ${delay}s..."
+                sleep $((delay + RANDOM % 3))
+                delay=$((delay * 2))
+                rm -f "$stderr_file"
+                stderr_file=$(mktemp)
+              else
+                echo "❌ Non-transient error: $error_msg"
+                rm -f "$stderr_file"
+                return $exit_code
+              fi
+            done
+            echo "❌ Failed after $max attempts"
+            rm -f "$stderr_file"
+            return 1
+          }
+
+          PINNED_VERSION=$(node -p "require('./package.json').dependencies['@capacitor/core']")
+          if [ "$CAPACITOR_VERSION" != "$PINNED_VERSION" ]; then
+            echo "📌 Using Capacitor $CAPACITOR_VERSION (template pins $PINNED_VERSION)"
+            retry_build npm install --no-audit --no-fund \
+              "@capacitor/core@$CAPACITOR_VERSION" \
+              "@capacitor/android@$CAPACITOR_VERSION" \
+              "@capacitor/cli@$CAPACITOR_VERSION"
+          else
+            retry_build npm ci --no-audit --no-fund
+          fi
+
+      - name: Generate icons
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/prepare-android.mjs icons \
+            --name "${{ inputs.name }}" \
+            --url "${{ inputs.url }}" \
+            --icon "${{ inputs.icon }}" \
+            --out "$RUNNER_TEMP/android-build"
+
+      - name: Sync Capacitor Android project
+        shell: bash
+        working-directory: ${{ runner.temp }}/android-build
+        run: npx cap sync android
+
+      - name: Configure release signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then missing+=("ANDROID_KEYSTORE_BASE64"); fi
+          if [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then missing+=("ANDROID_KEYSTORE_PASSWORD"); fi
+          if [ -z "${ANDROID_KEY_ALIAS:-}" ]; then missing+=("ANDROID_KEY_ALIAS"); fi
+          if [ -z "${ANDROID_KEY_PASSWORD:-}" ]; then missing+=("ANDROID_KEY_PASSWORD"); fi
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "❌ Missing Android signing secrets: ${missing[*]}"
+            echo "   Create the hub keystore once and add these repository secrets (see README)."
+            exit 1
+          fi
+          KEYSTORE_PATH="$RUNNER_TEMP/pakehub-release.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        shell: bash
+        working-directory: ${{ runner.temp }}/android-build/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          retry_build() {
+            local n=0
+            local max=5
+            local delay=5
+            local stderr_file=$(mktemp)
+            while [ $n -lt $max ]; do
+              if "$@" 2> >(tee "$stderr_file" >&2); then
+                rm -f "$stderr_file"
+                return 0
+              fi
+              local exit_code=$?
+              n=$((n+1))
+              echo "⚠️ Command failed (attempt $n/$max) with exit code $exit_code"
+              local error_msg=$(cat "$stderr_file" 2>/dev/null || echo "")
+              if echo "$error_msg" | grep -qiE "timeout|connection reset|network|TLS|502|503|504|EOF|transport closed|rate limit"; then
+                echo "🔄 Transient error detected, retrying in ${delay}s..."
+                sleep $((delay + RANDOM % 3))
+                delay=$((delay * 2))
+                rm -f "$stderr_file"
+                stderr_file=$(mktemp)
+              else
+                echo "❌ Non-transient error: $error_msg"
+                rm -f "$stderr_file"
+                return $exit_code
+              fi
+            done
+            echo "❌ Failed after $max attempts"
+            rm -f "$stderr_file"
+            return 1
+          }
+          chmod +x gradlew
+          retry_build ./gradlew assembleRelease --no-daemon
+
+      - name: Validate APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_DIR="$RUNNER_TEMP/android-build"
+          SLUG="${{ inputs.slug }}"
+
+          APK=$(find "$BUILD_DIR/android/app/build/outputs/apk/release" -name "*.apk" | head -1)
+          if [ -z "$APK" ]; then
+            echo "❌ No .apk generated"
+            exit 1
+          fi
+          SIZE=$(stat -c%s "$APK")
+          if [ "$SIZE" -le 0 ]; then
+            echo "❌ APK is empty: $APK"
+            exit 1
+          fi
+
+          PACKAGE_ID=$(jq -r '.packageId' "$BUILD_DIR/pakehub-android.json")
+          APP_NAME=$(jq -r '.name' "$BUILD_DIR/pakehub-android.json")
+
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)
+          if [ -z "$BUILD_TOOLS" ]; then
+            echo "❌ Android build-tools not found in ANDROID_HOME=$ANDROID_HOME"
+            exit 1
+          fi
+          AAPT2="$BUILD_TOOLS/aapt2"
+          [ -x "$AAPT2" ] || AAPT2="$BUILD_TOOLS/aapt"
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+
+          BADGING=$("$AAPT2" dump badging "$APK")
+          if ! echo "$BADGING" | grep -q "package: name='$PACKAGE_ID'"; then
+            echo "❌ APK package does not match expected packageId: $PACKAGE_ID"
+            echo "$BADGING" | head -1
+            exit 1
+          fi
+          if ! echo "$BADGING" | grep -Fq "application-label:'$APP_NAME'"; then
+            echo "❌ APK label does not match app name: $APP_NAME"
+            echo "$BADGING" | grep "application-label" | head -3
+            exit 1
+          fi
+          if ! "$APKSIGNER" verify --print-certs "$APK" >/dev/null; then
+            echo "❌ APK signature verification failed"
+            exit 1
+          fi
+
+          echo "✅ APK validated: $APK ($SIZE bytes, $PACKAGE_ID, $APP_NAME)"
+          mkdir -p "$GITHUB_WORKSPACE/artifacts/${SLUG}-android"
+          cp "$APK" "$GITHUB_WORKSPACE/artifacts/${SLUG}-android/${SLUG}.apk"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ inputs.slug }}-android
+          path: ${{ github.workspace }}/artifacts/${{ inputs.slug }}-android/${{ inputs.slug }}.apk
+          if-no-files-found: error
+
+      - name: Remove keystore from runner
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/pakehub-release.keystore"
