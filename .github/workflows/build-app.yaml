@@ -20,6 +20,11 @@ on:
         required: false
         type: string
         default: 3.22.0
+      app-version:
+        description: Application version embedded in the installers
+        required: false
+        type: string
+        default: 1.0.0
   workflow_call:
     inputs:
       name:
@@ -39,6 +44,11 @@ on:
         required: false
         type: string
         default: 3.22.0
+      app-version:
+        description: Application version embedded in the installers
+        required: false
+        type: string
+        default: 1.0.0
     secrets:
       token:
         description: GitHub token with write access
@@ -59,9 +69,9 @@ jobs:
     strategy:
       matrix:
         platform:
-          - { name: windows, runner: windows-latest, ext: msi }
-          - { name: linux, runner: ubuntu-latest, ext: deb }
-          - { name: macos, runner: macos-15-intel, ext: dmg }
+          - { name: windows, runner: windows-latest, ext: msi, pake_targets: x64 }
+          - { name: linux, runner: ubuntu-latest, ext: deb, pake_targets: deb }
+          - { name: macos, runner: macos-15-intel, ext: dmg, pake_targets: dmg }
       fail-fast: false
     steps:
       - name: Checkout repository
@@ -85,6 +95,8 @@ jobs:
           SLUG="${{ inputs.slug }}"
           URL="${{ inputs.url }}"
           PAKE_VERSION="${{ inputs.pake-version }}"
+          APP_VERSION="${{ inputs.app-version }}"
+          PAKE_TARGETS="${{ matrix.platform.pake_targets }}"
 
           BUILD_DIR=$(mktemp -d)
           trap 'rm -rf "$BUILD_DIR"' EXIT
@@ -102,13 +114,21 @@ jobs:
             hdiutil info 2>/dev/null | awk -v slug="$slug_lc" '
               /^[[:space:]]*image-path[[:space:]]*:/ { img = tolower($0); next }
               /^[[:space:]]*\/dev\/disk[0-9]+[[:space:]]/ {
-                if (img ~ /bundle\/dmg/ || index(img, slug) > 0 || tolower($0) ~ ("/volumes/" slug)) print $1
+                if (img ~ /bundle\/dmg/ || index(img, slug) > 0 || tolower($0) ~ ("/volumes/" slug)) print $1 " " img
               }
-            ' | sort -u | while read -r device; do
+            ' | sort -u | while read -r device image; do
               [ -n "$device" ] || continue
-              echo "  Detaching $device"
+              echo "  Detaching $device ($image)"
               hdiutil detach "$device" -force >/dev/null 2>&1 || true
             done || true
+
+            # List the bundler DMG directories before removing their files.
+            find "$HOME/.bun/install/cache" \
+              -path '*/src-tauri/target/*/release/bundle/dmg' -type d -print 2>/dev/null \
+              | while read -r dmg_dir; do
+                  echo "  DMG dir: $dmg_dir"
+                  ls -la "$dmg_dir" 2>/dev/null || true
+                done || true
 
             # Remove partial/intermediate DMGs left by a previous bundler attempt.
             find "$HOME/.bun/install/cache" \
@@ -117,29 +137,50 @@ jobs:
           }
 
           retry_build() {
+            local capture_stdout=""
+            if [ "${1:-}" = "--capture-stdout" ]; then
+              capture_stdout="$2"
+              shift 2
+            fi
             local n=0
-            local max=5
+            local max=2
             local delay=5
             while [ $n -lt $max ]; do
-              local stderr_file
-              stderr_file=$(mktemp)
+              local log_file
+              log_file=$(mktemp)
               local exit_code=0
+              local started_at
+              started_at=$(date +%s)
               set +e
               set +o pipefail
-              "$@" 2>&1 | tee "$stderr_file"
+              if [ -n "$capture_stdout" ]; then
+                # stderr goes to the log; stdout (the Pake --json result) to a file.
+                "$@" 2>&1 >"$capture_stdout" | tee "$log_file"
+              else
+                "$@" 2>&1 | tee "$log_file"
+              fi
               exit_code=${PIPESTATUS[0]}
               set -o pipefail
               set -e
+              local duration=$(( $(date +%s) - started_at ))
               if [ "$exit_code" -eq 0 ]; then
-                rm -f "$stderr_file"
+                echo "✅ Attempt $((n+1))/$max succeeded in ${duration}s"
+                rm -f "$log_file"
                 return 0
               fi
               n=$((n+1))
-              echo "⚠️ Command failed (attempt $n/$max) with exit code $exit_code"
+              echo "⚠️ Command failed (attempt $n/$max) with exit code $exit_code after ${duration}s"
               local error_msg
-              error_msg=$(cat "$stderr_file" 2>/dev/null || echo "")
-              rm -f "$stderr_file"
+              error_msg=$(cat "$log_file" 2>/dev/null || true)
+              if [ -n "$capture_stdout" ] && [ -s "$capture_stdout" ]; then
+                error_msg="${error_msg}"$'\n'"$(cat "$capture_stdout" 2>/dev/null || true)"
+              fi
+              rm -f "$log_file"
               if echo "$error_msg" | grep -qiE "timeout|connection reset|network|TLS|502|503|504|EOF|transport closed|rate limit|hdiutil|bundle_dmg|File exists|Resource temporarily unavailable"; then
+                if [ "$n" -ge "$max" ]; then
+                  echo "❌ Failed after $max attempts"
+                  return "$exit_code"
+                fi
                 echo "🔄 Transient error detected, retrying in ${delay}s..."
                 if [ "$(uname -s)" = "Darwin" ]; then
                   cleanup_macos_dmg_residue
@@ -148,31 +189,37 @@ jobs:
                 delay=$((delay * 2))
               else
                 echo "❌ Non-transient error: $error_msg"
-                return $exit_code
+                return "$exit_code"
               fi
             done
-            echo "❌ Failed after $max attempts"
-            return 1
           }
 
           if [ "$(uname -s)" = "Darwin" ]; then
             cleanup_macos_dmg_residue
           fi
 
-          retry_build bunx --bun pake-cli@$PAKE_VERSION "$URL" --name "$SLUG"
+          PAKE_JSON=$(mktemp)
+          retry_build --capture-stdout "$PAKE_JSON" bunx --bun pake-cli@$PAKE_VERSION "$URL" --name "$SLUG" --targets "$PAKE_TARGETS" --app-version "$APP_VERSION" --json
 
-          ZIP_FILE=$(find . -name "*.zip" | head -1)
-          if [ -n "$ZIP_FILE" ]; then
-            echo "📦 Extracting ZIP: $ZIP_FILE"
-            retry_build unzip -q "$ZIP_FILE" -d extracted/
-            ARTIFACT=$(find extracted -name "${SLUG}.${{ matrix.platform.ext }}" | head -1)
-            [ -z "$ARTIFACT" ] && ARTIFACT=$(find extracted -name "*.${{ matrix.platform.ext }}" | head -1)
-          else
-            ARTIFACT=$(find . -name "${SLUG}.${{ matrix.platform.ext }}" | head -1)
-            [ -z "$ARTIFACT" ] && ARTIFACT=$(find . -name "*.${{ matrix.platform.ext }}" | head -1)
-          fi
+          ARTIFACT=$(PAKE_JSON="$PAKE_JSON" EXPECTED_EXT=".${{ matrix.platform.ext }}" bun -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(process.env.PAKE_JSON, "utf8"));
+            if (!data.ok) {
+              console.error(data.error && data.error.message ? data.error.message : "Pake reported failure");
+              process.exit(1);
+            }
+            const outputs = data.outputs || [];
+            const match = outputs.find((item) => item.path.endsWith(process.env.EXPECTED_EXT));
+            if (!match) {
+              console.error("No " + process.env.EXPECTED_EXT + " output. Got: " + JSON.stringify(outputs));
+              process.exit(1);
+            }
+            console.log(match.path);
+          ')
+          rm -f "$PAKE_JSON"
+          echo "📦 Pake output: $ARTIFACT"
 
-          if [ -z "$ARTIFACT" ]; then
+          if [ -z "$ARTIFACT" ] || [ ! -f "$ARTIFACT" ]; then
             echo "❌ No .${{ matrix.platform.ext }} file generated"
             exit 1
           fi

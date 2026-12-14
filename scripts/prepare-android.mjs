@@ -178,6 +178,12 @@ async function scaffold(args) {
   if (!/^[0-9]+$/.test(versionCode)) {
     throw new Error(`--version-code must be a positive integer, got "${versionCode}"`);
   }
+  const versionName = typeof args['version-name'] === 'string' && args['version-name'].trim() !== ''
+    ? args['version-name'].trim()
+    : `1.0.${versionCode}`;
+  if (!/^[0-9A-Za-z._-]+$/.test(versionName)) {
+    throw new Error(`--version-name contains invalid characters: "${versionName}"`);
+  }
   const packageId = resolvePackageId(slug, args['package-id']);
   const outDir = path.resolve(requireArg(args, 'out'));
   const icon = typeof args.icon === 'string' ? args.icon.trim() : '';
@@ -216,7 +222,7 @@ async function scaffold(args) {
     [/namespace = "app\.pakehub\.template"/, `namespace = "${packageId}"`],
     [/applicationId "app\.pakehub\.template"/, `applicationId "${packageId}"`],
     [/versionCode 1\b/, `versionCode ${versionCode}`],
-    [/versionName "1\.0"/, `versionName "1.0.${versionCode}"`]
+    [/versionName "1\.0"/, `versionName "${versionName}"`]
   ]);
 
   // strings.xml: visible app name and package placeholders.
@@ -247,7 +253,7 @@ async function scaffold(args) {
     slug,
     packageId,
     versionCode: Number(versionCode),
-    versionName: `1.0.${versionCode}`,
+    versionName,
     icon: icon || null
   };
   await writeFile(path.join(outDir, 'pakehub-android.json'), `${JSON.stringify(metadata, null, 2)}\n`);
@@ -256,7 +262,7 @@ async function scaffold(args) {
   log(`url: ${url.href}`);
   log(`slug: ${slug}`);
   log(`packageId: ${packageId}`);
-  log(`versionCode: ${versionCode} (versionName 1.0.${versionCode})`);
+  log(`versionCode: ${versionCode} (versionName ${versionName})`);
   log(`icon source: ${icon || 'auto (site discovery, hub.png fallback)'}`);
   log(`build dir: ${outDir}`);
   log('scaffold done');

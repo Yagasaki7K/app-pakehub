@@ -4,3 +4,4 @@ artifacts/*
 !artifacts/.gitkeep
 .DS_Store
 .env.local
+.env

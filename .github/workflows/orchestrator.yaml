@@ -2,14 +2,39 @@ name: Orchestrator - Build All Apps
 
 on:
   push:
+    branches:
+      - main
     paths:
       - apps.json
       - .github/workflows/**
       - .github/actions/**
+      - scripts/**
   workflow_dispatch:
     inputs:
+      mode:
+        description: 'Build mode: smoke (1 app) or full (all apps)'
+        required: true
+        type: choice
+        options:
+          - smoke
+          - full
+        default: smoke
+      app:
+        description: 'App slug for smoke mode (empty = first app in apps.json)'
+        required: false
+        type: string
+      publish:
+        description: 'Publish a GitHub release (full mode only; smoke never publishes)'
+        required: false
+        type: boolean
+        default: false
+      base_release:
+        description: 'Release tag to reuse missing assets from (latest = newest pakehub-* release)'
+        required: false
+        type: string
+        default: latest
       max_parallel:
-        description: 'Maximum parallel builds'
+        description: 'Maximum parallel app builds'
         required: false
         type: number
         default: 6
@@ -20,8 +45,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: orchestrator-${{ github.ref }}
-  cancel-in-progress: true
+  group: orchestrator-${{ github.ref }}-${{ github.event_name }}-${{ inputs.mode || 'auto' }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   validate:
@@ -33,15 +58,85 @@ jobs:
       apps: ${{ steps.validate.outputs.apps }}
       android_apps: ${{ steps.validate.outputs.android_apps }}
       app_count: ${{ steps.validate.outputs.app_count }}
+      mode: ${{ steps.mode.outputs.mode }}
+      publish: ${{ steps.mode.outputs.publish }}
+      version: ${{ steps.version.outputs.version }}
+      android_signing_ready: ${{ steps.android.outputs.ready }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
         with:
-          fetch-depth: 1
+          # Tags are needed by scripts/next-version.sh.
+          fetch-depth: 0
+
+      - name: Resolve run mode
+        id: mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          EVENT="${{ github.event_name }}"
+          MODE="smoke"
+          PUBLISH=false
+          case "$EVENT" in
+            schedule)
+              MODE=full
+              PUBLISH=false
+              ;;
+            workflow_dispatch)
+              MODE="${{ inputs.mode }}"
+              PUBLISH="${{ inputs.publish }}"
+              ;;
+            push)
+              MODE=smoke
+              PUBLISH=false
+              ;;
+          esac
+          if [ "$MODE" != "full" ]; then
+            PUBLISH=false
+          fi
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+          echo "### Run mode: **$MODE** (publish: $PUBLISH)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check Android signing secrets
+        id: android
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then missing+=("ANDROID_KEYSTORE_BASE64"); fi
+          if [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then missing+=("ANDROID_KEYSTORE_PASSWORD"); fi
+          if [ -z "${ANDROID_KEY_ALIAS:-}" ]; then missing+=("ANDROID_KEY_ALIAS"); fi
+          if [ -z "${ANDROID_KEY_PASSWORD:-}" ]; then missing+=("ANDROID_KEY_PASSWORD"); fi
+          if [ ${#missing[@]} -eq 0 ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "### Android: signing secrets present" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "### Android pulado: secrets de assinatura ausentes (${missing[*]})" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Compute next version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(bash scripts/next-version.sh)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "📌 Next version: $VERSION"
 
       - name: Validate and build app list
         id: validate
         shell: bash
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
+          APP_FILTER: ${{ inputs.app }}
+          ANDROID_SIGNING_READY: ${{ steps.android.outputs.ready }}
         run: |
           set -euo pipefail
 
@@ -85,7 +180,6 @@ jobs:
           slugs = []
           package_ids = {}
           app_list = []
-          android_list = []
           for idx, app in enumerate(apps):
               if 'name' not in app or 'url' not in app:
                   print(f"❌ App at index {idx} missing 'name' or 'url'")
@@ -134,42 +228,68 @@ jobs:
                       print(f"❌ Invalid icon URL for '{app['name']}': {icon}")
                       sys.exit(1)
 
-              entry = {
+              app_list.append({
                   'name': app['name'],
                   'url': app['url'],
                   'category': app['category'],
                   'slug': slug,
                   'packageId': package_id,
                   'icon': icon,
-              }
-              app_list.append(entry)
-              if android_enabled:
-                  android_list.append(entry)
+                  'android': android_enabled,
+              })
+
+          mode = os.environ.get('MODE', 'smoke')
+          app_filter = [item.strip() for item in os.environ.get('APP_FILTER', '').split(',') if item.strip()]
+          android_ready = os.environ.get('ANDROID_SIGNING_READY') == 'true'
+
+          if app_filter:
+              by_slug = {app['slug']: app for app in app_list}
+              unknown = [slug for slug in app_filter if slug not in by_slug]
+              if unknown:
+                  print(f"❌ Unknown app slug(s): {', '.join(unknown)}")
+                  sys.exit(1)
+              selected = [by_slug[slug] for slug in app_filter]
+          elif mode == 'smoke':
+              selected = app_list[:1]
+          else:
+              selected = app_list
+
+          if mode == 'smoke' and len(selected) > 1:
+              print(f"ℹ️ Smoke mode builds one app; keeping '{selected[0]['name']}'")
+              selected = selected[:1]
+
+          android_list = [app for app in selected if app['android']] if android_ready else []
+          for app in selected:
+              app.pop('android', None)
 
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
-              f.write(f"apps={json.dumps(app_list)}\n")
+              f.write(f"apps={json.dumps(selected)}\n")
               f.write(f"android_apps={json.dumps(android_list)}\n")
-              f.write(f"app_count={len(app_list)}\n")
+              f.write(f"app_count={len(selected)}\n")
 
-          print(f"✅ Validated {len(app_list)} apps ({len(android_list)} for Android)")
+          print(f"✅ Validated {len(app_list)} apps; selected {len(selected)} desktop app(s) and {len(android_list)} Android app(s) [mode={mode}]")
+          if not android_ready:
+              print("⚠️ Android skipped: signing secrets are missing")
           EOF
 
   build:
     name: Build ${{ matrix.app.name }}
     needs: validate
+    if: needs.validate.outputs.apps != '[]'
     permissions:
       contents: read
     strategy:
       matrix:
         app: ${{ fromJson(needs.validate.outputs.apps) }}
       fail-fast: false
-      max-parallel: ${{ inputs.max_parallel || vars.MAX_PARALLEL || 6 }}
+      max-parallel: ${{ inputs.max_parallel || fromJSON(vars.MAX_PARALLEL || '6') }}
     uses: ./.github/workflows/build-app.yaml
     with:
       name: ${{ matrix.app.name }}
       url: ${{ matrix.app.url }}
       slug: ${{ matrix.app.slug }}
       pake-version: 3.22.0
+      app-version: ${{ needs.validate.outputs.version }}
     secrets:
       token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -183,7 +303,7 @@ jobs:
       matrix:
         app: ${{ fromJson(needs.validate.outputs.android_apps) }}
       fail-fast: false
-      max-parallel: ${{ inputs.max_parallel || vars.MAX_PARALLEL || 6 }}
+      max-parallel: ${{ inputs.max_parallel || fromJSON(vars.MAX_PARALLEL || '6') }}
     uses: ./.github/workflows/build-android.yaml
     with:
       name: ${{ matrix.app.name }}
@@ -191,16 +311,20 @@ jobs:
       slug: ${{ matrix.app.slug }}
       package-id: ${{ matrix.app.packageId }}
       icon: ${{ matrix.app.icon }}
+      version-name: ${{ needs.validate.outputs.version }}
     secrets: inherit
 
   release:
     name: Create Global Release
     needs: [validate, build, build-android]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: write
-    if: always() && needs.build.result == 'success'
+    if: |
+      always() &&
+      needs.validate.result == 'success' &&
+      needs.validate.outputs.publish == 'true'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -213,12 +337,74 @@ jobs:
           path: artifacts
           merge-multiple: false
 
-      - name: Prepare release assets
+      - name: Prepare release assets (reuse missing from previous release)
+        id: assets
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.PAT_TOKEN || secrets.GITHUB_TOKEN }}
+          APPS_JSON: ${{ needs.validate.outputs.apps }}
+          ANDROID_APPS_JSON: ${{ needs.validate.outputs.android_apps }}
+          BASE_RELEASE: ${{ inputs.base_release }}
         run: |
           set -euo pipefail
           mkdir -p release-assets
           find artifacts -type f \( -name "*.msi" -o -name "*.deb" -o -name "*.dmg" -o -name "*.apk" \) -exec cp {} release-assets/ \;
+
+          EXPECTED=$(mktemp)
+          REUSED=$(mktemp)
+          MISSING=$(mktemp)
+          : > "$REUSED"
+          : > "$MISSING"
+
+          python3 - "$APPS_JSON" "$ANDROID_APPS_JSON" <<'PY' > "$EXPECTED"
+          import json, sys
+          apps = json.loads(sys.argv[1] or "[]")
+          android = json.loads(sys.argv[2] or "[]")
+          for app in apps:
+              for ext in ("msi", "deb", "dmg"):
+                  print(f"{app['slug']}.{ext}")
+          for app in android:
+              print(f"{app['slug']}.apk")
+          PY
+
+          BASE_TAG="$BASE_RELEASE"
+          if [ -z "$BASE_TAG" ] || [ "$BASE_TAG" = "latest" ]; then
+            BASE_TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName // empty')
+          fi
+          echo "Base release for reuse: ${BASE_TAG:-none}"
+
+          while read -r asset; do
+            [ -n "$asset" ] || continue
+            if [ -f "release-assets/$asset" ]; then
+              continue
+            fi
+            if [ -n "$BASE_TAG" ] && gh release download "$BASE_TAG" --pattern "$asset" --dir release-assets --clobber; then
+              echo "$asset $BASE_TAG" >> "$REUSED"
+              echo "♻️ Reused $asset from $BASE_TAG"
+            else
+              echo "$asset" >> "$MISSING"
+              echo "❌ Missing $asset (no reusable asset in ${BASE_TAG:-no previous release})"
+            fi
+          done < "$EXPECTED"
+
+          if [ -s "$MISSING" ]; then
+            echo "❌ Cannot publish: these assets failed to build and have no previous release to reuse:"
+            cat "$MISSING"
+            exit 1
+          fi
+
+          cp "$REUSED" "$RUNNER_TEMP/reused-assets.txt"
+          echo "base_tag=$BASE_TAG" >> "$GITHUB_OUTPUT"
+
+          if [ -s "$REUSED" ]; then
+            echo "### Assets reaproveitados da release anterior" >> "$GITHUB_STEP_SUMMARY"
+            while read -r asset tag; do
+              echo "- \`$asset\` de \`$tag\`" >> "$GITHUB_STEP_SUMMARY"
+            done < "$REUSED"
+          else
+            echo "### Todos os assets foram gerados nesta execução" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
           echo "📦 Assets prepared:"
           ls -la release-assets/
           if [ -z "$(ls -A release-assets/)" ]; then
@@ -226,23 +412,13 @@ jobs:
             exit 1
           fi
 
-      - name: Get next global version (using script)
-        id: version
-        shell: bash
-        run: |
-          set -euo pipefail
-          VERSION=$(bash scripts/next-version.sh)
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "📌 Release version: $VERSION"
-
       - name: Generate release notes
         shell: bash
         env:
-          VERSION_TAG: ${{ steps.version.outputs.version }}
+          VERSION_TAG: ${{ needs.validate.outputs.version }}
+          ANDROID_READY: ${{ needs.validate.outputs.android_signing_ready }}
         run: |
           set -euo pipefail
-          # Grouped by category, with a direct download link per app/platform.
-          # Links point to the tag computed above (pakehub-<version>).
           python3 scripts/generate-release-notes.py \
             --apps apps.json \
             --assets-dir release-assets \
@@ -250,6 +426,27 @@ jobs:
             --repo "${{ github.repository }}" \
             --pake-version 3.22.0 \
             --output release_notes.md
+
+          if [ -s "$RUNNER_TEMP/reused-assets.txt" ]; then
+            {
+              echo ""
+              echo "### Reaproveitados da release anterior"
+              echo ""
+              echo "Estes arquivos não foram reconstruídos nesta execução e vieram da release anterior:"
+              echo ""
+              while read -r asset tag; do
+                echo "- \`$asset\` ($tag)"
+              done < "$RUNNER_TEMP/reused-assets.txt"
+            } >> release_notes.md
+          fi
+
+          if [ "$ANDROID_READY" != "true" ]; then
+            {
+              echo ""
+              echo "- Android não está nesta versão: os secrets de assinatura ainda não foram configurados."
+            } >> release_notes.md
+          fi
+
           echo "📝 Release notes preview:"
           cat release_notes.md
 
@@ -260,13 +457,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="${{ steps.version.outputs.version }}"
+          VERSION="${{ needs.validate.outputs.version }}"
           TAG="pakehub-${VERSION}"
           MAX_ATTEMPTS=20
           ATTEMPT=0
           SUCCESS=false
 
-          # Collect files safely using nullglob
           shopt -s nullglob
           files=()
           for f in release-assets/*.msi release-assets/*.deb release-assets/*.dmg release-assets/*.apk; do
@@ -295,19 +491,15 @@ jobs:
               break
             else
               ERROR_MSG=$(cat error.log)
-              # Check if it's a conflict (tag/release already exists)
               if echo "$ERROR_MSG" | grep -qi "already exists"; then
-                # Increment patch version regardless of latest tag
                 IFS='.' read -r maj min pat <<< "$VERSION"
                 NEW_PATCH=$((pat + 1))
                 VERSION="${maj}.${min}.${NEW_PATCH}"
                 TAG="pakehub-${VERSION}"
                 echo "🔄 Tag conflict, version incremented to $VERSION"
-                # Continue loop (no sleep needed, immediately retry with new version)
                 continue
               fi
 
-              # Check for other transient errors
               if echo "$ERROR_MSG" | grep -qiE "rate limit|network|timeout|TLS|502|503|504|connection refused|connection reset|i/o timeout|EOF|transport closed|context deadline|429|ECONNRESET|ETIMEDOUT|socket hang up|temporary failure|connection timed out"; then
                 DELAY=$((ATTEMPT * 2 + RANDOM % 3))
                 echo "⚠️ Transient error, retrying in ${DELAY}s..."
@@ -342,11 +534,15 @@ jobs:
           echo "## 📊 Build Status Report" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
 
+          MODE="${{ needs.validate.outputs.mode }}"
+          PUBLISH="${{ needs.validate.outputs.publish }}"
           VALIDATE_RESULT="${{ needs.validate.result }}"
           BUILD_RESULT="${{ needs.build.result }}"
           ANDROID_RESULT="${{ needs.build-android.result }}"
           RELEASE_RESULT="${{ needs.release.result }}"
 
+          echo "Mode: **$MODE** · publish: **$PUBLISH**" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
           echo "| Job | Status |" >> $GITHUB_STEP_SUMMARY
           echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
           echo "| Validate | $VALIDATE_RESULT |" >> $GITHUB_STEP_SUMMARY
@@ -354,9 +550,9 @@ jobs:
           echo "| Build Android | $ANDROID_RESULT |" >> $GITHUB_STEP_SUMMARY
           echo "| Release | $RELEASE_RESULT |" >> $GITHUB_STEP_SUMMARY
 
-          if [ "$BUILD_RESULT" == "success" ] && [ "$RELEASE_RESULT" == "success" ]; then
+          if [ "$VALIDATE_RESULT" = "success" ] && { [ "$RELEASE_RESULT" = "success" ] || [ "$RELEASE_RESULT" = "skipped" ]; }; then
             echo "" >> $GITHUB_STEP_SUMMARY
-            echo "✅ All builds completed successfully!" >> $GITHUB_STEP_SUMMARY
+            echo "✅ Orchestrator finished (release: $RELEASE_RESULT)." >> $GITHUB_STEP_SUMMARY
             exit 0
           else
             echo "" >> $GITHUB_STEP_SUMMARY
