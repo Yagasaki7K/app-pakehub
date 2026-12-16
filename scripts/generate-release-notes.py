@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
 """Generate grouped PakeHub release notes with direct download links.
 
-Reads apps.json (name, url, category), checks which installer files exist in
-the assets directory, and writes Markdown grouped by category. Each app gets
-one line with a direct download link per platform that was actually built:
+Reads apps.json (name, url, category) and the release manifest produced by
+scripts/prepare-release-assets.py, then writes Markdown grouped by category.
+Each app gets one line with a direct download link per platform that actually
+went into the release:
 
-    - **Cerberus — P2P Screen Sharing** — [Windows](.../cerberus-p2p-screen-sharing.msi) · [macOS](.../cerberus-p2p-screen-sharing.dmg) · [Ubuntu (deb)](.../cerberus-p2p-screen-sharing.deb)
+    - **Cerberus - P2P Screen Sharing** - [Windows](.../cerberus-p2p-screen-sharing.msi) · [macOS](.../cerberus-p2p-screen-sharing.dmg)
+
+Apps/platforms that failed to build get no link and are listed under
+"Indisponíveis nesta versão". When Android was skipped (missing signing
+secrets), the notes say so and show no APK link.
 
 Usage:
     python3 scripts/generate-release-notes.py \
-        --version 1.2.2 \
+        --apps apps.json \
+        --assets-dir release-assets \
+        --manifest release-assets/manifest.json \
+        --version 1.3.0 \
         --repo Yagasaki7K/app-pakehub \
         --pake-version 3.22.0 \
-        --assets-dir release-assets \
         --output release_notes.md
 """
 
@@ -41,13 +48,15 @@ CATEGORY_HEADINGS = OrderedDict([
     ("Projetos Próprios", "Projetos Próprios"),
 ])
 
-# (platform label, file extension) in display order.
+# (platform id, platform label, file extension) in display order.
 PLATFORMS = [
-    ("Windows", "msi"),
-    ("macOS", "dmg"),
-    ("Ubuntu (deb)", "deb"),
-    ("Android", "apk"),
+    ("windows", "Windows", "msi"),
+    ("macos", "macOS", "dmg"),
+    ("linux", "Ubuntu (deb)", "deb"),
+    ("android", "Android", "apk"),
 ]
+
+MISSING_HEADING = "Indisponíveis nesta versão"
 
 
 def slugify(name):
@@ -89,20 +98,85 @@ def group_apps(apps):
     return grouped
 
 
-def app_line(app, assets_dir, base_url):
-    slug = slugify(app["name"])
+def load_manifest(path):
+    with Path(path).open(encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def collect_release_state(apps, assets_dir, manifest):
+    """Return (present, missing, published, expected).
+
+    present: slug -> {platform: filename} for files that are in the manifest
+    AND exist on disk. A manifest entry whose file disappeared is demoted to
+    missing so the notes can never link to a nonexistent download.
+    """
+    present = OrderedDict()
+    missing = []
+    expected = None
+
+    if manifest is not None:
+        expected = manifest.get("expected")
+        for asset in manifest.get("assets", []):
+            filename = asset["name"]
+            if not (assets_dir / filename).is_file():
+                missing.append({
+                    "app": asset.get("app", asset.get("slug", "?")),
+                    "platform_label": asset.get("platform_label", asset.get("platform", "?")),
+                    "name": filename,
+                })
+                continue
+            present.setdefault(asset["slug"], {})[asset["platform"]] = filename
+        missing.extend(manifest.get("missing", []))
+    else:
+        for app in apps:
+            slug = slugify(app["name"])
+            for platform, _label, ext in PLATFORMS:
+                filename = "{}.{}".format(slug, ext)
+                if (assets_dir / filename).is_file():
+                    present.setdefault(slug, {})[platform] = filename
+
+    published = sum(len(platforms) for platforms in present.values())
+    if expected is None:
+        expected = published + len(missing)
+    return present, missing, published, expected
+
+
+def app_line(app, present_for_app, base_url):
     links = []
-    for label, ext in PLATFORMS:
-        filename = "{}.{}".format(slug, ext)
-        if (assets_dir / filename).is_file():
+    for platform, label, _ext in PLATFORMS:
+        filename = present_for_app.get(platform)
+        if filename:
             links.append("[{}]({}/{})".format(label, base_url, quote(filename)))
     if links:
-        return "- **{}** — {}".format(app["name"], " · ".join(links))
+        return "- **{}** - {}".format(app["name"], " · ".join(links))
     return "- **{}**".format(app["name"])
 
 
-def build_notes(apps, assets_dir, version, repo, pake_version):
+def missing_section(missing, android_skipped):
+    grouped = OrderedDict()
+    for item in missing:
+        grouped.setdefault(item["app"], [])
+        label = item.get("platform_label", "?")
+        if label not in grouped[item["app"]]:
+            grouped[item["app"]].append(label)
+
+    lines = []
+    if grouped or android_skipped:
+        lines.append("### {}".format(MISSING_HEADING))
+        lines.append("")
+    for app, platforms in grouped.items():
+        lines.append("- **{}** - {}".format(app, ", ".join(platforms)))
+    if android_skipped:
+        lines.append("- Android não está nesta versão: os secrets de assinatura ainda não foram configurados.")
+    if lines:
+        lines.append("")
+    return lines
+
+
+def build_notes(apps, assets_dir, version, repo, pake_version, manifest=None,
+                android_skipped=False, milestone_note=""):
     grouped = group_apps(apps)
+    present, missing, published, expected = collect_release_state(apps, assets_dir, manifest)
     tag = "pakehub-{}".format(version)
     base_url = "https://github.com/{}/releases/download/{}".format(repo, tag)
 
@@ -112,11 +186,25 @@ def build_notes(apps, assets_dir, version, repo, pake_version):
     lines.append(
         "Aplicativos gerados com [Pake](https://github.com/tw93/Pake) "
         "[v{}](https://github.com/tw93/Pake/releases/tag/V{}). "
-        "{} aplicativos em {} categorias — clique no sistema para baixar "
+        "{} aplicativos em {} categorias - clique no sistema para baixar "
         "diretamente, sem procurar na lista de assets.".format(
             pake_version, pake_version, len(apps), len(grouped)
         )
     )
+    lines.append("")
+    if milestone_note:
+        lines.append("> {}".format(milestone_note))
+        lines.append("")
+    if missing:
+        lines.append(
+            "**Assets: {} de {} publicados.** {} indisponível(is) - veja "
+            "[{}](#{}).".format(
+                published, expected, len(missing),
+                MISSING_HEADING, github_anchor(MISSING_HEADING),
+            )
+        )
+    else:
+        lines.append("**Assets: {} de {} publicados.**".format(published, expected))
     lines.append("")
     lines.append("**Categorias:** " + " · ".join(
         "[{}](#{})".format(cat, category_anchor(cat)) for cat in grouped
@@ -128,8 +216,10 @@ def build_notes(apps, assets_dir, version, repo, pake_version):
         lines.append("### {}".format(heading))
         lines.append("")
         for app in cat_apps:
-            lines.append(app_line(app, assets_dir, base_url))
+            lines.append(app_line(app, present.get(slugify(app["name"]), {}), base_url))
         lines.append("")
+
+    lines.extend(missing_section(missing, android_skipped))
 
     lines.append("---")
     lines.append("")
@@ -148,9 +238,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apps", default="apps.json", help="Path to apps.json")
     parser.add_argument("--assets-dir", default="release-assets", help="Directory with built installers")
-    parser.add_argument("--version", required=True, help="PakeHub version, e.g. 1.2.2")
+    parser.add_argument("--manifest", default="", help="manifest.json from prepare-release-assets.py")
+    parser.add_argument("--version", required=True, help="PakeHub version, e.g. 1.3.0")
     parser.add_argument("--repo", default="Yagasaki7K/app-pakehub", help="owner/repo for download URLs")
     parser.add_argument("--pake-version", default="3.22.0", help="Pake CLI version used in the build")
+    parser.add_argument("--android-skipped", action="store_true",
+                        help="Android was skipped because signing secrets are missing")
+    parser.add_argument("--milestone-note", default="", help="Short note about a version milestone")
     parser.add_argument("--output", default="release_notes.md", help="Output Markdown file")
     args = parser.parse_args(argv)
 
@@ -173,8 +267,18 @@ def main(argv=None):
             print("❌ App '{}' missing 'category'".format(app["name"]), file=sys.stderr)
             return 1
 
+    manifest = None
+    if args.manifest:
+        manifest_path = Path(args.manifest)
+        if not manifest_path.is_file():
+            print("❌ manifest.json not found at {}".format(manifest_path), file=sys.stderr)
+            return 1
+        manifest = load_manifest(manifest_path)
+
     assets_dir = Path(args.assets_dir)
-    notes = build_notes(apps, assets_dir, args.version, args.repo, args.pake_version)
+    notes = build_notes(apps, assets_dir, args.version, args.repo, args.pake_version,
+                        manifest=manifest, android_skipped=args.android_skipped,
+                        milestone_note=args.milestone_note)
 
     output_path = Path(args.output)
     output_path.write_text(notes, encoding="utf-8")

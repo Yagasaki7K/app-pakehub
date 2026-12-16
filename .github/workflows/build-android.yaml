@@ -318,11 +318,26 @@ jobs:
           cp "$APK" "$GITHUB_WORKSPACE/artifacts/${SLUG}-android/${SLUG}.apk"
 
       - name: Upload artifact
+        id: upload
+        uses: actions/upload-artifact@v6
+        continue-on-error: true
+        with:
+          name: ${{ inputs.slug }}-android
+          path: ${{ github.workspace }}/artifacts/${{ inputs.slug }}-android/${{ inputs.slug }}.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+      - name: Upload artifact (retry)
+        if: steps.upload.outcome == 'failure'
         uses: actions/upload-artifact@v6
         with:
           name: ${{ inputs.slug }}-android
           path: ${{ github.workspace }}/artifacts/${{ inputs.slug }}-android/${{ inputs.slug }}.apk
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+          overwrite: true
 
       - name: Remove keystore from runner
         if: always()

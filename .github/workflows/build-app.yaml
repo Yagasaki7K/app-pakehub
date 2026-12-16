@@ -261,8 +261,23 @@ jobs:
           echo "✅ Collected $SLUG for ${{ matrix.platform.name }} ($SIZE bytes)"
 
       - name: Upload artifact
+        id: upload
+        uses: actions/upload-artifact@v6
+        continue-on-error: true
+        with:
+          name: ${{ inputs.slug }}-${{ matrix.platform.name }}
+          path: ${{ github.workspace }}/artifacts/${{ inputs.slug }}-${{ matrix.platform.name }}/${{ inputs.slug }}.${{ matrix.platform.ext }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+      - name: Upload artifact (retry)
+        if: steps.upload.outcome == 'failure'
         uses: actions/upload-artifact@v6
         with:
           name: ${{ inputs.slug }}-${{ matrix.platform.name }}
           path: ${{ github.workspace }}/artifacts/${{ inputs.slug }}-${{ matrix.platform.name }}/${{ inputs.slug }}.${{ matrix.platform.ext }}
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+          overwrite: true

@@ -28,11 +28,15 @@ on:
         required: false
         type: boolean
         default: false
-      base_release:
-        description: 'Release tag to reuse missing assets from (latest = newest pakehub-* release)'
+      bump:
+        description: 'Version bump applied over the last pakehub-* tag (floor: 1.3.0)'
         required: false
-        type: string
-        default: latest
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+        default: patch
       max_parallel:
         description: 'Maximum parallel app builds'
         required: false
@@ -124,11 +128,14 @@ jobs:
       - name: Compute next version
         id: version
         shell: bash
+        env:
+          BUMP: ${{ inputs.bump }}
         run: |
           set -euo pipefail
-          VERSION=$(bash scripts/next-version.sh)
+          BUMP="${BUMP:-patch}"
+          VERSION=$(bash scripts/next-version.sh "$BUMP")
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "📌 Next version: $VERSION"
+          echo "📌 Next version: $VERSION (bump: $BUMP)"
 
       - name: Validate and build app list
         id: validate
@@ -325,6 +332,10 @@ jobs:
       always() &&
       needs.validate.result == 'success' &&
       needs.validate.outputs.publish == 'true'
+    outputs:
+      published: ${{ steps.assets.outputs.published }}
+      expected: ${{ steps.assets.outputs.expected }}
+      missing: ${{ steps.assets.outputs.missing }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -333,84 +344,33 @@ jobs:
 
       - name: Download all artifacts
         uses: actions/download-artifact@v7
+        continue-on-error: true
         with:
           path: artifacts
           merge-multiple: false
 
-      - name: Prepare release assets (reuse missing from previous release)
+      - name: Prepare release assets (partial release)
         id: assets
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.PAT_TOKEN || secrets.GITHUB_TOKEN }}
           APPS_JSON: ${{ needs.validate.outputs.apps }}
           ANDROID_APPS_JSON: ${{ needs.validate.outputs.android_apps }}
-          BASE_RELEASE: ${{ inputs.base_release }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
-          mkdir -p release-assets
-          find artifacts -type f \( -name "*.msi" -o -name "*.deb" -o -name "*.dmg" -o -name "*.apk" \) -exec cp {} release-assets/ \;
-
-          EXPECTED=$(mktemp)
-          REUSED=$(mktemp)
-          MISSING=$(mktemp)
-          : > "$REUSED"
-          : > "$MISSING"
-
-          python3 - "$APPS_JSON" "$ANDROID_APPS_JSON" <<'PY' > "$EXPECTED"
-          import json, sys
-          apps = json.loads(sys.argv[1] or "[]")
-          android = json.loads(sys.argv[2] or "[]")
-          for app in apps:
-              for ext in ("msi", "deb", "dmg"):
-                  print(f"{app['slug']}.{ext}")
-          for app in android:
-              print(f"{app['slug']}.apk")
-          PY
-
-          BASE_TAG="$BASE_RELEASE"
-          if [ -z "$BASE_TAG" ] || [ "$BASE_TAG" = "latest" ]; then
-            BASE_TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName // empty')
-          fi
-          echo "Base release for reuse: ${BASE_TAG:-none}"
-
-          while read -r asset; do
-            [ -n "$asset" ] || continue
-            if [ -f "release-assets/$asset" ]; then
-              continue
-            fi
-            if [ -n "$BASE_TAG" ] && gh release download "$BASE_TAG" --pattern "$asset" --dir release-assets --clobber; then
-              echo "$asset $BASE_TAG" >> "$REUSED"
-              echo "♻️ Reused $asset from $BASE_TAG"
-            else
-              echo "$asset" >> "$MISSING"
-              echo "❌ Missing $asset (no reusable asset in ${BASE_TAG:-no previous release})"
-            fi
-          done < "$EXPECTED"
-
-          if [ -s "$MISSING" ]; then
-            echo "❌ Cannot publish: these assets failed to build and have no previous release to reuse:"
-            cat "$MISSING"
-            exit 1
-          fi
-
-          cp "$REUSED" "$RUNNER_TEMP/reused-assets.txt"
-          echo "base_tag=$BASE_TAG" >> "$GITHUB_OUTPUT"
-
-          if [ -s "$REUSED" ]; then
-            echo "### Assets reaproveitados da release anterior" >> "$GITHUB_STEP_SUMMARY"
-            while read -r asset tag; do
-              echo "- \`$asset\` de \`$tag\`" >> "$GITHUB_STEP_SUMMARY"
-            done < "$REUSED"
-          else
-            echo "### Todos os assets foram gerados nesta execução" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          python3 scripts/prepare-release-assets.py \
+            --artifacts-dir artifacts \
+            --assets-dir release-assets \
+            --apps-json "$APPS_JSON" \
+            --android-apps-json "$ANDROID_APPS_JSON" \
+            --version "$VERSION" \
+            --commit "$GITHUB_SHA" \
+            --repo "$GITHUB_REPOSITORY" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            --github-output "$GITHUB_OUTPUT"
 
           echo "📦 Assets prepared:"
           ls -la release-assets/
-          if [ -z "$(ls -A release-assets/)" ]; then
-            echo "❌ No assets found to release"
-            exit 1
-          fi
 
       - name: Generate release notes
         shell: bash
@@ -419,33 +379,24 @@ jobs:
           ANDROID_READY: ${{ needs.validate.outputs.android_signing_ready }}
         run: |
           set -euo pipefail
+          MILESTONE_NOTE=""
+          if [ "$VERSION_TAG" = "1.3.0" ]; then
+            MILESTONE_NOTE="Esta é a primeira versão com o workflow novo: smoke no push sem publicar, publicação manual controlada, release parcial sem link quebrado e versão interna do instalador igual à da release. Por isso o salto de 1.2.2 para 1.3.0."
+          fi
+          ANDROID_FLAG=()
+          if [ "$ANDROID_READY" != "true" ]; then
+            ANDROID_FLAG=(--android-skipped)
+          fi
           python3 scripts/generate-release-notes.py \
             --apps apps.json \
             --assets-dir release-assets \
+            --manifest release-assets/manifest.json \
             --version "$VERSION_TAG" \
-            --repo "${{ github.repository }}" \
+            --repo "$GITHUB_REPOSITORY" \
             --pake-version 3.22.0 \
+            --milestone-note "$MILESTONE_NOTE" \
+            "${ANDROID_FLAG[@]}" \
             --output release_notes.md
-
-          if [ -s "$RUNNER_TEMP/reused-assets.txt" ]; then
-            {
-              echo ""
-              echo "### Reaproveitados da release anterior"
-              echo ""
-              echo "Estes arquivos não foram reconstruídos nesta execução e vieram da release anterior:"
-              echo ""
-              while read -r asset tag; do
-                echo "- \`$asset\` ($tag)"
-              done < "$RUNNER_TEMP/reused-assets.txt"
-            } >> release_notes.md
-          fi
-
-          if [ "$ANDROID_READY" != "true" ]; then
-            {
-              echo ""
-              echo "- Android não está nesta versão: os secrets de assinatura ainda não foram configurados."
-            } >> release_notes.md
-          fi
 
           echo "📝 Release notes preview:"
           cat release_notes.md
@@ -454,12 +405,12 @@ jobs:
         id: release
         env:
           GH_TOKEN: ${{ secrets.PAT_TOKEN || secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.validate.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="${{ needs.validate.outputs.version }}"
           TAG="pakehub-${VERSION}"
-          MAX_ATTEMPTS=20
+          MAX_ATTEMPTS=10
           ATTEMPT=0
           SUCCESS=false
 
@@ -474,40 +425,81 @@ jobs:
             exit 1
           fi
 
+          # Publish the checksums and the manifest next to the installers.
+          for f in release-assets/SHA256SUMS release-assets/manifest.json; do
+            if [ -f "$f" ]; then
+              files+=("$f")
+            fi
+          done
+
           echo "📦 Starting release with tag $TAG"
 
-          git fetch --tags origin --force >/dev/null 2>&1
+          git fetch --tags origin --force >/dev/null 2>&1 || true
+
+          upload_missing_assets() {
+            gh release view "$TAG" --json assets --jq '.assets[].name' > attached.txt || return 1
+            local missing=()
+            local f name
+            for f in "${files[@]}"; do
+              name=$(basename "$f")
+              if ! grep -qxF "$name" attached.txt; then
+                missing+=("$f")
+              fi
+            done
+            if [ ${#missing[@]} -gt 0 ]; then
+              echo "⬆️ Uploading ${#missing[@]} missing asset(s) to $TAG"
+              gh release upload "$TAG" "${missing[@]}" --clobber
+            fi
+          }
+
+          # Never publish a second version silently: the version was computed
+          # before the builds, so an existing tag/release means the notes and
+          # the installers would not match. Stop and let the user decide.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "❌ Release $TAG already exists. Not publishing another version; bump the version and run again."
+            exit 1
+          fi
+          if [ -n "$(git ls-remote --tags origin "refs/tags/$TAG" 2>/dev/null || true)" ]; then
+            echo "❌ Tag $TAG already exists without a matching release. Not reusing it; bump the version and run again."
+            exit 1
+          fi
 
           while [ $ATTEMPT -lt $MAX_ATTEMPTS ]; do
             ATTEMPT=$((ATTEMPT + 1))
-            echo "🔄 Attempt $ATTEMPT with version $VERSION"
+            echo "🔄 Attempt $ATTEMPT/$MAX_ATTEMPTS for $TAG"
 
             if gh release create "$TAG" \
               --title "PakeHub v$VERSION" \
               --notes-file release_notes.md \
               "${files[@]}" \
-              --target "${{ github.sha }}" 2>error.log; then
+              --target "$GITHUB_SHA" 2>error.log; then
               SUCCESS=true
               break
-            else
-              ERROR_MSG=$(cat error.log)
-              if echo "$ERROR_MSG" | grep -qi "already exists"; then
-                IFS='.' read -r maj min pat <<< "$VERSION"
-                NEW_PATCH=$((pat + 1))
-                VERSION="${maj}.${min}.${NEW_PATCH}"
-                TAG="pakehub-${VERSION}"
-                echo "🔄 Tag conflict, version incremented to $VERSION"
-                continue
-              fi
+            fi
 
-              if echo "$ERROR_MSG" | grep -qiE "rate limit|network|timeout|TLS|502|503|504|connection refused|connection reset|i/o timeout|EOF|transport closed|context deadline|429|ECONNRESET|ETIMEDOUT|socket hang up|temporary failure|connection timed out"; then
-                DELAY=$((ATTEMPT * 2 + RANDOM % 3))
-                echo "⚠️ Transient error, retrying in ${DELAY}s..."
-                sleep "$DELAY"
-              else
-                echo "❌ Permanent error: $ERROR_MSG"
-                exit 1
-              fi
+            ERROR_MSG=$(cat error.log)
+
+            # A network error can hide a creation that actually succeeded.
+            # Check before retrying, and upload whatever is still missing.
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "ℹ️ Release $TAG already exists after an error; treating it as created."
+              upload_missing_assets
+              SUCCESS=true
+              break
+            fi
+
+            if echo "$ERROR_MSG" | grep -qi "already exists"; then
+              echo "❌ Tag/release $TAG already exists. Not incrementing the version automatically."
+              exit 1
+            fi
+
+            if echo "$ERROR_MSG" | grep -qiE "rate limit|network|timeout|TLS|502|503|504|connection refused|connection reset|i/o timeout|EOF|transport closed|context deadline|429|ECONNRESET|ETIMEDOUT|socket hang up|temporary failure|connection timed out"; then
+              DELAY=$((ATTEMPT * 2 + RANDOM % 3))
+              echo "⚠️ Transient error, retrying in ${DELAY}s with the same tag..."
+              sleep "$DELAY"
+            else
+              echo "❌ Permanent error: $ERROR_MSG"
+              exit 1
             fi
           done
 
@@ -517,6 +509,7 @@ jobs:
           fi
 
           echo "✅ Release created: $TAG"
+          gh release view "$TAG" --json url --jq '.url' >> "$GITHUB_STEP_SUMMARY" || true
 
   status-report:
     name: Build status report
@@ -528,34 +521,56 @@ jobs:
     steps:
       - name: Generate status summary
         shell: bash
+        env:
+          MODE: ${{ needs.validate.outputs.mode }}
+          PUBLISH: ${{ needs.validate.outputs.publish }}
+          VALIDATE_RESULT: ${{ needs.validate.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          ANDROID_RESULT: ${{ needs.build-android.result }}
+          RELEASE_RESULT: ${{ needs.release.result }}
+          RELEASE_PUBLISHED: ${{ needs.release.outputs.published }}
+          RELEASE_EXPECTED: ${{ needs.release.outputs.expected }}
+          RELEASE_MISSING: ${{ needs.release.outputs.missing }}
         run: |
           set -euo pipefail
 
-          echo "## 📊 Build Status Report" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
+          {
+            echo "## 📊 Build Status Report"
+            echo ""
+            echo "Mode: **$MODE** · publish: **$PUBLISH**"
+            echo ""
+            echo "| Job | Status |"
+            echo "|-----|--------|"
+            echo "| Validate | $VALIDATE_RESULT |"
+            echo "| Build | $BUILD_RESULT |"
+            echo "| Build Android | $ANDROID_RESULT |"
+            echo "| Release | $RELEASE_RESULT |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-          MODE="${{ needs.validate.outputs.mode }}"
-          PUBLISH="${{ needs.validate.outputs.publish }}"
-          VALIDATE_RESULT="${{ needs.validate.result }}"
-          BUILD_RESULT="${{ needs.build.result }}"
-          ANDROID_RESULT="${{ needs.build-android.result }}"
-          RELEASE_RESULT="${{ needs.release.result }}"
-
-          echo "Mode: **$MODE** · publish: **$PUBLISH**" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Job | Status |" >> $GITHUB_STEP_SUMMARY
-          echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
-          echo "| Validate | $VALIDATE_RESULT |" >> $GITHUB_STEP_SUMMARY
-          echo "| Build | $BUILD_RESULT |" >> $GITHUB_STEP_SUMMARY
-          echo "| Build Android | $ANDROID_RESULT |" >> $GITHUB_STEP_SUMMARY
-          echo "| Release | $RELEASE_RESULT |" >> $GITHUB_STEP_SUMMARY
-
-          if [ "$VALIDATE_RESULT" = "success" ] && { [ "$RELEASE_RESULT" = "success" ] || [ "$RELEASE_RESULT" = "skipped" ]; }; then
-            echo "" >> $GITHUB_STEP_SUMMARY
-            echo "✅ Orchestrator finished (release: $RELEASE_RESULT)." >> $GITHUB_STEP_SUMMARY
-            exit 0
-          else
-            echo "" >> $GITHUB_STEP_SUMMARY
-            echo "⚠️ Some jobs failed. Check the logs." >> $GITHUB_STEP_SUMMARY
+          if [ "$VALIDATE_RESULT" != "success" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "⚠️ Validation failed; no build or release was possible." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+
+          if [ "$PUBLISH" = "true" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$RELEASE_RESULT" != "success" ]; then
+              echo "⚠️ Release was requested but did not publish. Check the release job." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            if [ "${RELEASE_MISSING:-0}" != "0" ]; then
+              echo "⚠️ Release parcial publicada: ${RELEASE_PUBLISHED:-?} de ${RELEASE_EXPECTED:-?} assets; ${RELEASE_MISSING} indisponível(is)." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "✅ Release completa publicada: ${RELEASE_EXPECTED:-?} assets." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
+          fi
+
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$BUILD_RESULT" = "failure" ] || [ "$ANDROID_RESULT" = "failure" ]; then
+            echo "ℹ️ Some builds failed (the run is red for that); no release was requested." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "✅ Orchestrator finished (release: $RELEASE_RESULT)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit 0
