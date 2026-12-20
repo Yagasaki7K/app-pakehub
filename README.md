@@ -12,7 +12,7 @@ The project is intentionally simple: `apps.json` is the catalog, GitHub Actions 
 
 [Pake](https://github.com/tw93/Pake) is an open-source command-line tool that turns a web URL into a native desktop application. It uses the Tauri ecosystem and the operating system's webview, so the result behaves like a focused desktop window while still loading the original website.
 
-This repository uses Pake CLI [`3.22.0`](https://github.com/tw93/Pake/releases/tag/V3.22.0). It does not recreate or modify the services being packaged; each application continues to load its official public URL.
+This repository uses Pake CLI [`3.23.0`](https://github.com/tw93/Pake/releases/tag/V3.23.0). It does not recreate or modify the services being packaged; each application continues to load its official public URL.
 
 ## How the project works
 
