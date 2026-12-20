@@ -19,7 +19,7 @@ on:
         description: Pake CLI version
         required: false
         type: string
-        default: 3.22.0
+        default: 3.23.0
       app-version:
         description: Application version embedded in the installers
         required: false
@@ -43,7 +43,7 @@ on:
         description: Pake CLI version
         required: false
         type: string
-        default: 3.22.0
+        default: 3.23.0
       app-version:
         description: Application version embedded in the installers
         required: false

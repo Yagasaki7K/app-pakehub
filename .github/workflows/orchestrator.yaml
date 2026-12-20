@@ -295,7 +295,7 @@ jobs:
       name: ${{ matrix.app.name }}
       url: ${{ matrix.app.url }}
       slug: ${{ matrix.app.slug }}
-      pake-version: 3.22.0
+      pake-version: 3.23.0
       app-version: ${{ needs.validate.outputs.version }}
     secrets:
       token: ${{ secrets.GITHUB_TOKEN }}
@@ -393,7 +393,7 @@ jobs:
             --manifest release-assets/manifest.json \
             --version "$VERSION_TAG" \
             --repo "$GITHUB_REPOSITORY" \
-            --pake-version 3.22.0 \
+            --pake-version 3.23.0 \
             --milestone-note "$MILESTONE_NOTE" \
             "${ANDROID_FLAG[@]}" \
             --output release_notes.md
